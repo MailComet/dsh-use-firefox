@@ -56,6 +56,17 @@ test('snapshot exposes options, ARIA, headings, tables, lists and Shadow DOM tex
   const toggle = snapshot.elements.find((element) => element.role === 'switch')
   assert.ok(toggle, 'role=switch should be in the snapshot')
   assert.equal(toggle.checked, true)
+
+  const slider = snapshot.elements.find((element) => element.role === 'slider')
+  assert.ok(slider, 'role=slider should be in the snapshot')
+  assert.equal(slider.valueNow, 0)
+  assert.equal(slider.valueMin, 0)
+  assert.equal(slider.valueMax, 100)
+
+  const plainButton = snapshot.elements.find((element) => element.name === '语义按钮')
+  assert.ok(plainButton, 'plain button should be in the snapshot')
+  assert.equal(plainButton.valueNow, undefined)
+  assert.equal(plainButton.level, undefined)
 })
 
 test('semantic locator click, hover, double-click, context menu and select', { skip }, async (t) => {

@@ -28,7 +28,7 @@ https://sxyz.dev/dl/dsh/dsh-use-firefox.tgz
 要固定版本时，用版本化地址（回滚、复现都靠它）：
 
 ```text
-https://sxyz.dev/dl/dsh/dsh-use-firefox-0.6.0.tgz
+https://sxyz.dev/dl/dsh/dsh-use-firefox-0.6.1.tgz
 ```
 
 GitHub Release 里有同样的资产（`releases/latest/download/dsh-use-firefox.tgz` 或按 tag 取版本化文件）。校验和：
@@ -160,8 +160,8 @@ https://sxyz.dev/dl/firefox/dsh-use-firefox/SHA256SUMS
 ```sh
 # 1. 改两处版本号
 # 2. 提交、打 tag、推送
-git commit -am "chore: release v0.6.0"
-git tag v0.6.0
+git commit -am "chore: release v0.6.1"
+git tag v0.6.1
 git push origin main --tags
 ```
 

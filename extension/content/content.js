@@ -178,7 +178,9 @@
       return value === null || value === undefined ? undefined : value === 'true'
     }
     const number = (name) => {
-      const value = Number(attr(name))
+      const raw = attr(name)
+      if (raw === null || raw === undefined || raw === '') return undefined
+      const value = Number(raw)
       return Number.isFinite(value) ? value : undefined
     }
     return {
