@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "DSH Use FF",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Let DeepSeek Harness operate your real Firefox through the DSH Use FF host plugin.",
   "browser_specific_settings": {
     "gecko": {
@@ -21,7 +21,12 @@
     "scripting",
     "storage",
     "alarms",
-    "activeTab"
+    "activeTab",
+    "webNavigation",
+    "downloads",
+    "history",
+    "bookmarks",
+    "cookies"
   ],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'"

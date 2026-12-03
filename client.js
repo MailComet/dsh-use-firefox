@@ -820,11 +820,9 @@ window.__ModuleLoader__.load({
       const [portalHost, setPortalHost] = React.useState(null)
       const hostRef = React.useRef(null)
       const wrapRef = React.useRef(null)
-      const seenDraft = React.useRef(false)
       const latest = React.useRef({ input, inputActions })
       React.useEffect(() => { latest.current = { input, inputActions } })
       React.useEffect(() => {
-        seenDraft.current = false
         setCards([])
       }, [sessionId])
 
@@ -919,16 +917,6 @@ window.__ModuleLoader__.load({
           window.removeEventListener('focus', onVisible)
         }
       }, [sessionId])
-
-      React.useEffect(() => {
-        const text = typeof input?.draft === 'string' ? input.draft : ''
-        if (text !== '') {
-          seenDraft.current = true
-        } else if (cards.length > 0 && seenDraft.current) {
-          seenDraft.current = false
-          setCards([])
-        }
-      }, [input?.draft, cards.length])
 
       const updateCard = (next) => {
         if (!next) return

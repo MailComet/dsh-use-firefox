@@ -2,9 +2,30 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { WebSocketServer } from 'ws'
 
 export const PROTOCOL = 'dsh-use-firefox'
-export const PROTOCOL_VERSION = 1
+export const PROTOCOL_VERSION = 2
+export const MIN_PROTOCOL_VERSION = 1
 export const BRIDGE_PATH = '/ext/bridge'
 export const DEFAULT_PORT = 39271
+
+// Capabilities advertised to the extension. Keep this list in sync with the
+// ops implemented by extension/background.js; the extension uses it to decide
+// whether an optional feature may be used.
+export const HOST_FEATURES = [
+  'frames',
+  'locators',
+  'pointer',
+  'hover',
+  'drag',
+  'upload',
+  'download',
+  'screenshot.full',
+  'evaluate',
+  'observe',
+  'tabs.window',
+  'tabs.claim',
+  'annotation.frames',
+  'structured',
+]
 
 export class BridgeError extends Error {
   constructor(code, message, next = '') {
@@ -53,6 +74,7 @@ export class Bridge {
     this.port = options.port ?? DEFAULT_PORT
     this.token = options.token
     this.pluginVersion = options.pluginVersion || '0.0.0'
+    this.features = Array.isArray(options.features) ? options.features : HOST_FEATURES
     this.getWelcome = options.getWelcome || (() => ({}))
     this.onEvent = options.onEvent
     this.onRequest = options.onRequest
@@ -163,8 +185,9 @@ export class Bridge {
       this.#fail(client, 'PROTOCOL_MISMATCH', `协议不匹配: 期望 ${PROTOCOL},收到 ${safeString(message.protocol)}`, '插件和扩展必须来自同一版本。')
       return
     }
-    if (message.version !== PROTOCOL_VERSION) {
-      this.#fail(client, 'VERSION_MISMATCH', `协议版本不匹配: 插件 ${PROTOCOL_VERSION},扩展 ${safeString(message.version, 20)}`, '更新插件和扩展，使两端版本一致。')
+    const protocolVersion = Number(message.version)
+    if (!Number.isInteger(protocolVersion) || protocolVersion < MIN_PROTOCOL_VERSION || protocolVersion > PROTOCOL_VERSION) {
+      this.#fail(client, 'VERSION_MISMATCH', `协议版本不匹配: 插件支持 ${MIN_PROTOCOL_VERSION}-${PROTOCOL_VERSION},扩展 ${safeString(message.version, 20)}`, '更新插件和扩展，使两端版本一致。')
       return
     }
     if (!tokenMatches(message.token, this.token)) {
@@ -178,6 +201,10 @@ export class Bridge {
     client.id = clientId
     client.label = safeString(message.label || 'Firefox', 80)
     client.extensionVersion = safeString(message.extensionVersion || '', 40)
+    client.protocolVersion = protocolVersion
+    client.features = Array.isArray(message.features)
+      ? [...new Set(message.features.map((value) => safeString(value, 80)).filter(Boolean))].slice(0, 80)
+      : []
 
     const previous = this.clients.get(clientId)
     if (previous && previous !== client) {
@@ -190,6 +217,7 @@ export class Bridge {
       protocol: PROTOCOL,
       version: PROTOCOL_VERSION,
       pluginVersion: this.pluginVersion,
+      features: this.features,
       clientId,
       activeClientId: this.activeClientId,
       ...this.getWelcome(),
@@ -292,6 +320,8 @@ export class Bridge {
       id: client.id,
       label: client.label,
       extensionVersion: client.extensionVersion,
+      protocolVersion: client.protocolVersion || 0,
+      features: client.features || [],
       connectedAt: client.connectedAt,
     }
   }
@@ -330,17 +360,39 @@ export class Bridge {
     const timeoutMs = Number(options.timeoutMs || 60_000)
     return new Promise((resolve, reject) => {
       const id = `h${++this.seq}`
+      const signal = options.signal
+      let settled = false
+      const cleanup = () => {
+        if (signal?.removeEventListener) signal.removeEventListener('abort', onAbort)
+      }
+      const finish = (fn, value) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        fn(value)
+      }
+      const onAbort = () => {
+        client.pending.delete(id)
+        clearTimeout(timer)
+        send(client.ws, { type: 'cancel', id })
+        finish(reject, new BridgeError('CANCELLED', `已取消 ${op}`, ''))
+      }
+      if (signal?.aborted) {
+        reject(new BridgeError('CANCELLED', `已取消 ${op}`, ''))
+        return
+      }
       const timer = setTimeout(() => {
         client.pending.delete(id)
-        reject(new BridgeError('TIMEOUT', `扩展执行 ${op} 超时`, '检查 Firefox 是否还开着；页面可能需要更长时间。'))
+        finish(reject, new BridgeError('TIMEOUT', `扩展执行 ${op} 超时`, '检查 Firefox 是否还开着；页面可能需要更长时间。'))
       }, timeoutMs)
       timer.unref?.()
-      client.pending.set(id, { resolve, reject, timer })
+      client.pending.set(id, { resolve: (value) => finish(resolve, value), reject: (error) => finish(reject, error), timer })
+      if (signal?.addEventListener) signal.addEventListener('abort', onAbort, { once: true })
       const sent = send(client.ws, { type: 'request', id, op, params })
       if (!sent) {
         client.pending.delete(id)
         clearTimeout(timer)
-        reject(new BridgeError('CLIENT_DISCONNECTED', 'Firefox 扩展连接已断开', '重新连接扩展。'))
+        finish(reject, new BridgeError('CLIENT_DISCONNECTED', 'Firefox 扩展连接已断开', '重新连接扩展。'))
       }
     })
   }
@@ -363,6 +415,8 @@ export class Bridge {
       error: this.error ? String(this.error.message || this.error) : null,
       protocol: PROTOCOL,
       version: PROTOCOL_VERSION,
+      minVersion: MIN_PROTOCOL_VERSION,
+      features: this.features,
       activeClientId: this.activeClientId,
       clients: this.listClients(),
     }

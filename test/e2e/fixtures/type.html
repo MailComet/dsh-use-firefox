@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Type Fixture</title>
+  </head>
+  <body>
+    <h1>Type Fixture</h1>
+    <label for="field">Search</label>
+    <input id="field" type="search" placeholder="Type here">
+    <p id="echo"></p>
+    <script>
+      window.__inputEvents = []
+      window.__changeEvents = 0
+      const field = document.getElementById('field')
+      field.addEventListener('input', (event) => {
+        window.__inputEvents.push({
+          value: field.value,
+          data: event.data,
+          inputType: event.inputType,
+          isTrusted: event.isTrusted,
+        })
+        document.getElementById('echo').textContent = `echo:${field.value}`
+      })
+      field.addEventListener('change', () => { window.__changeEvents += 1 })
+    </script>
+  </body>
+</html>

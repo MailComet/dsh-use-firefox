@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>Feature Fixture</title></head>
+<body>
+<h1>功能回归页</h1>
+<h2>结构化标题</h2>
+<p>段落文本</p>
+<table><caption>数据表</caption><tr><th>列一</th><th>列二</th></tr><tr><td>A</td><td>B</td></tr></table>
+<ul><li>列表一</li><li>列表二</li></ul>
+
+<button id="semantic" type="button">语义按钮</button>
+<button id="dbl" ondblclick="document.getElementById('dbl-out').textContent='double-ok'">双击目标</button>
+<span id="dbl-out"></span>
+<button id="ctx" oncontextmenu="event.preventDefault(); document.getElementById('ctx-out').textContent='context-ok'">右键目标</button>
+<span id="ctx-out"></span>
+<div id="drag-src" draggable="true" style="padding:8px;border:1px solid #999">拖拽源</div>
+<div id="drop" style="margin:6px 0;padding:12px;border:1px dashed #999" ondragover="event.preventDefault()" ondrop="event.preventDefault(); this.textContent='dropped-ok'">拖放目标</div>
+<div id="hover-target" style="padding:8px;border:1px solid #999">悬停目标</div>
+<span id="hover-out"></span>
+
+<label for="sel">颜色</label>
+<select id="sel" name="color">
+  <option value="red">红色</option>
+  <option value="green" selected>绿色</option>
+  <option value="blue">蓝色</option>
+</select>
+<label for="file">文件</label>
+<input id="file" type="file">
+<label for="multi">多选</label>
+<select id="multi" multiple><option value="a" selected>A</option><option value="b">B</option><option value="c" selected>C</option></select>
+<div id="switch" role="switch" aria-checked="true" tabindex="0">开关</div>
+
+<div id="shadow-host"></div>
+<script>
+  document.getElementById('semantic').addEventListener('click', () => { document.body.dataset.clicked = 'yes' })
+  document.getElementById('hover-target').addEventListener('mouseover', () => { document.getElementById('hover-out').textContent = 'hover-ok' })
+  const root = document.getElementById('shadow-host').attachShadow({ mode: 'open' })
+  root.innerHTML = '<h2>Shadow 标题</h2><button id="shadow-btn">Shadow 按钮</button>'
+</script>
+</body>
+</html>

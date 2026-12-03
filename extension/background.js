@@ -2,7 +2,23 @@
   'use strict'
 
   const PROTOCOL = 'dsh-use-firefox'
-  const PROTOCOL_VERSION = 1
+  const PROTOCOL_VERSION = 2
+  const EXTENSION_FEATURES = [
+    'frames',
+    'locators',
+    'pointer',
+    'hover',
+    'drag',
+    'upload',
+    'download',
+    'screenshot.full',
+    'evaluate',
+    'observe',
+    'tabs.window',
+    'tabs.claim',
+    'annotation.frames',
+    'structured',
+  ]
   const DEFAULT_PORT = 39271
   const KEEPALIVE_ALARM = 'dshuf-keepalive'
   const KEEPALIVE_ALARM_2 = 'dshuf-keepalive-2'
@@ -10,7 +26,11 @@
   const OUTBOX_KEY = 'dshuf-outbox'
   const MAX_OUTBOX = 20
 
-  const MUTATING_OPS = new Set(['tabs.open', 'tabs.close', 'tabs.navigate', 'navigate', 'click', 'type', 'press'])
+  const MUTATING_OPS = new Set([
+    'tabs.open', 'tabs.close', 'tabs.navigate', 'tabs.claim', 'tabs.release', 'navigate',
+    'click', 'dblclick', 'contextmenu', 'type', 'press', 'pointer', 'drag', 'upload',
+    'download', 'evaluate',
+  ])
 
   const state = {
     ws: null,
@@ -24,6 +44,7 @@
     groupColor: 'blue',
     pluginVersion: '',
     serverProtocolVersion: 0,
+    features: [],
     token: '',
     port: DEFAULT_PORT,
     label: 'Firefox',
@@ -37,6 +58,7 @@
 
   const hostPending = new Map()
   let hostSeq = 0
+  const downloads = new Map()
 
   class ExtError extends Error {
     constructor(code, message, next = '') {
@@ -68,6 +90,8 @@
       label: state.label,
       clientId: state.clientId,
       extensionVersion: state.extensionVersion,
+      protocolVersion: state.serverProtocolVersion,
+      features: state.features,
       lastAnnotation: state.lastAnnotation,
     }
   }
@@ -157,6 +181,7 @@
         clientId: state.clientId,
         label: state.label,
         extensionVersion: state.extensionVersion,
+        features: EXTENSION_FEATURES,
       })
       notify()
     }
@@ -204,6 +229,7 @@
       state.error = null
       state.pluginVersion = String(message.pluginVersion || '')
       state.serverProtocolVersion = Number(message.version || 0)
+      state.features = Array.isArray(message.features) ? message.features : []
       state.mode = message.mode || state.mode
       state.modeLabel = message.modeLabel || state.mode
       state.annotationMode = ['element', 'text', 'region'].includes(message.annotationMode) ? message.annotationMode : state.annotationMode
@@ -365,17 +391,23 @@
     return assertGroupTab(tabId)
   }
 
-  async function listReadableTabs() {
-    const tabs = await browser.tabs.query({})
+  async function listReadableTabs(windowId) {
+    const query = windowId === undefined || windowId === null || windowId === '' ? {} : { windowId: Number(windowId) }
+    const tabs = await browser.tabs.query(query)
     return tabs
       .sort((left, right) => (left.windowId - right.windowId) || ((left.index || 0) - (right.index || 0)))
       .map(tabSummary)
   }
 
-  async function listGroupTabs() {
+  async function listGroupTabs(windowId) {
     const groups = await browser.tabGroups.query({})
-    const ids = new Set(groups.filter((group) => group.title === state.groupTitle).map((group) => group.id))
-    const tabs = await browser.tabs.query({})
+    const windowFilter = windowId === undefined || windowId === null || windowId === ''
+      ? null
+      : Number(windowId)
+    const ids = new Set(groups
+      .filter((group) => group.title === state.groupTitle && (windowFilter === null || group.windowId === windowFilter))
+      .map((group) => group.id))
+    const tabs = await browser.tabs.query(windowFilter === null ? {} : { windowId: windowFilter })
     return tabs
       .filter((tab) => ids.has(tab.groupId))
       .sort((left, right) => (left.windowId - right.windowId) || ((left.index || 0) - (right.index || 0)))
@@ -531,9 +563,9 @@
       || /^https?:\/\/accounts\.firefox\.com\//i.test(value)
   }
 
-  async function ensureContent(tabId) {
+  async function ensureContent(tabId, frameId = 0) {
     try {
-      await browser.tabs.sendMessage(tabId, { type: 'dshuf:command', command: 'ping' })
+      await browser.tabs.sendMessage(tabId, { type: 'dshuf:command', command: 'ping' }, { frameId })
       return
     } catch { /* inject below */ }
     let tab
@@ -544,7 +576,10 @@
       throw new ExtError('UNSUPPORTED_PAGE', 'Firefox 内部页或受保护页面不能被扩展操作', '换一个 http(s) 页面。')
     }
     try {
-      await browser.scripting.executeScript({ target: { tabId }, files: ['content/content.js'] })
+      await browser.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        files: ['content/content.js'],
+      })
     } catch (error) {
       throw new ExtError(
         'INJECT_FAILED',
@@ -554,25 +589,30 @@
     }
     await new Promise((resolve) => setTimeout(resolve, 60))
     try {
-      await browser.tabs.sendMessage(tabId, { type: 'dshuf:command', command: 'ping' })
+      await browser.tabs.sendMessage(tabId, { type: 'dshuf:command', command: 'ping' }, { frameId })
     } catch {
-      throw new ExtError('INJECT_FAILED', '页面脚本加载后没有响应', '刷新页面后重试。')
+      throw new ExtError('INJECT_FAILED', `页面脚本加载后没有响应${frameId ? `（frame ${frameId}）` : ''}`, '刷新页面后重试；跨域 iframe 可能无法注入。')
     }
   }
 
-  async function sendContent(tabId, command, params = {}) {
-    await ensureContent(tabId)
+  async function sendContent(tabId, command, params = {}, frameId = 0) {
+    const targetFrameId = Number.isInteger(Number(frameId)) ? Number(frameId) : 0
+    await ensureContent(tabId, targetFrameId)
     let lastError
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        const response = await browser.tabs.sendMessage(tabId, { type: 'dshuf:command', command, params })
+        const response = await browser.tabs.sendMessage(
+          tabId,
+          { type: 'dshuf:command', command, params },
+          { frameId: targetFrameId },
+        )
         if (!response) throw new Error('页面脚本没有返回结果')
         if (response.ok) return response.data
         throw normalizeError(response.error)
       } catch (error) {
         lastError = error
         if (attempt === 0) {
-          await ensureContent(tabId)
+          await ensureContent(tabId, targetFrameId)
           await new Promise((resolve) => setTimeout(resolve, 80))
           continue
         }
@@ -580,6 +620,93 @@
       }
     }
     throw normalizeError(lastError)
+  }
+
+  async function executeInPage(tabId, frameId, func, args = [], world = 'MAIN') {
+    const target = { tabId, frameIds: [Number(frameId) || 0] }
+    try {
+      return await browser.scripting.executeScript({ target, func, args, world })
+    } catch (error) {
+      if (!world) throw error
+      try {
+        return await browser.scripting.executeScript({ target, func, args })
+      } catch {
+        throw error
+      }
+    }
+  }
+
+  function splitFrameRef(params = {}) {
+    const next = { ...params }
+    let frameId = next.frame_id === undefined || next.frame_id === null || next.frame_id === ''
+      ? null
+      : Number(next.frame_id)
+    if (next.ref) {
+      const match = /^f(\d+):(.+)$/.exec(String(next.ref))
+      if (match) {
+        frameId = Number(match[1])
+        next.ref = match[2]
+      }
+    }
+    if (!Number.isInteger(frameId) || frameId < 0) frameId = 0
+    next.frame_id = frameId
+    return next
+  }
+
+  async function frameList(tabId) {
+    try {
+      const frames = await browser.webNavigation.getAllFrames({ tabId })
+      if (!Array.isArray(frames) || frames.length === 0) return [{ frameId: 0, parentFrameId: -1, url: '' }]
+      return [...frames].sort((left, right) => (
+        (left.frameId === 0 ? -1 : left.frameId) - (right.frameId === 0 ? -1 : right.frameId)
+      ))
+    } catch {
+      return [{ frameId: 0, parentFrameId: -1, url: '' }]
+    }
+  }
+
+  async function snapshotTab(tabId, params = {}) {
+    const requestedFrame = params.frame_id === undefined || params.frame_id === null || params.frame_id === ''
+      ? null
+      : Number(params.frame_id)
+    const frames = requestedFrame === null
+      ? await frameList(tabId)
+      : [{ frameId: requestedFrame, parentFrameId: 0, url: '' }]
+    const output = []
+    for (const frame of frames) {
+      try {
+        const snapshot = await sendContent(tabId, 'snapshot', {
+          maxChars: params.max_chars,
+          textOffset: params.text_offset,
+          elementOffset: params.element_offset,
+          elementLimit: params.element_limit,
+          includeClickables: params.include_clickables,
+        }, frame.frameId)
+        const elements = Array.isArray(snapshot.elements)
+          ? snapshot.elements.map((element) => ({ ...element, frameId: frame.frameId, ref: `f${frame.frameId}:${element.ref}` }))
+          : []
+        output.push({
+          frameId: frame.frameId,
+          parentFrameId: frame.parentFrameId,
+          url: frame.url || snapshot.url || '',
+          snapshot: { ...snapshot, frameId: frame.frameId, elements },
+        })
+      } catch (error) {
+        output.push({
+          frameId: frame.frameId,
+          parentFrameId: frame.parentFrameId,
+          url: frame.url || '',
+          error: normalizeError(error).message,
+        })
+      }
+    }
+    const top = output.find((frame) => frame.frameId === 0) || output[0]
+    return {
+      frames: output,
+      top: top?.snapshot || null,
+      tab: null,
+      frameCount: output.length,
+    }
   }
 
   async function captureAnyTab(tabId, format = 'png') {
@@ -633,6 +760,178 @@
     return dataUrl
   }
 
+  function downloadSummary(item) {
+    if (!item) return null
+    return {
+      id: item.id,
+      url: item.url || item.finalUrl || '',
+      filename: item.filename || '',
+      state: item.state || '',
+      bytesReceived: item.bytesReceived || 0,
+      totalBytes: item.totalBytes || 0,
+      error: item.error || '',
+      startTime: item.startTime || '',
+      endTime: item.endTime || '',
+      exists: item.exists === true,
+      mime: item.mime || '',
+    }
+  }
+
+  async function waitForDownload(id, timeoutMs = 30_000) {
+    const limit = Math.max(500, Math.min(Number(timeoutMs) || 30_000, 120_000))
+    const start = Date.now()
+    while (Date.now() - start <= limit) {
+      const items = await browser.downloads.search(id === undefined || id === null ? { limit: 20, orderBy: ['-startTime'] } : { id: Number(id) })
+      const item = Array.isArray(items) ? items[0] : null
+      if (item && (item.state === 'complete' || item.state === 'interrupted')) return downloadSummary(item)
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+    const items = await browser.downloads.search(id === undefined || id === null ? { limit: 20, orderBy: ['-startTime'] } : { id: Number(id) })
+    const item = Array.isArray(items) ? items[0] : null
+    if (item) return downloadSummary(item)
+    throw new ExtError('DOWNLOAD_TIMEOUT', '等待下载超时', '用浏览器下载面板确认，或稍后重新查询。')
+  }
+
+  function installObserver() {
+    if (window.__dshufObserver) return { installed: true, already: true }
+    const events = []
+    const push = (type, data) => {
+      events.push({ type, ...data, at: Date.now() })
+      if (events.length > 1000) events.splice(0, events.length - 1000)
+    }
+    for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
+      const original = console[level]
+      console[level] = function (...args) {
+        push('console', {
+          level,
+          text: args.map((value) => {
+            try { return typeof value === 'string' ? value : JSON.stringify(value) } catch { return String(value) }
+          }).join(' ').slice(0, 4000),
+        })
+        return original.apply(this, args)
+      }
+    }
+    const originalFetch = window.fetch
+    if (typeof originalFetch === 'function') {
+      window.fetch = async function (input, init) {
+        const started = Date.now()
+        const url = typeof input === 'string' ? input : String(input?.url || '')
+        try {
+          const response = await originalFetch.apply(this, arguments)
+          push('network', {
+            url: url.slice(0, 2000),
+            method: String(init?.method || 'GET').toUpperCase(),
+            status: response.status,
+            durationMs: Date.now() - started,
+          })
+          return response
+        } catch (error) {
+          push('network', { url: url.slice(0, 2000), method: String(init?.method || 'GET').toUpperCase(), error: String(error?.message || error), durationMs: Date.now() - started })
+          throw error
+        }
+      }
+    }
+    const originalOpen = XMLHttpRequest.prototype.open
+    const originalSend = XMLHttpRequest.prototype.send
+    XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+      this.__dshufRequest = { method: String(method || 'GET').toUpperCase(), url: String(url || '').slice(0, 2000) }
+      return originalOpen.call(this, method, url, ...rest)
+    }
+    XMLHttpRequest.prototype.send = function (...args) {
+      const started = Date.now()
+      this.addEventListener('loadend', () => {
+        push('network', {
+          url: this.__dshufRequest?.url || '',
+          method: this.__dshufRequest?.method || 'GET',
+          status: this.status || 0,
+          durationMs: Date.now() - started,
+          transport: 'xhr',
+        })
+      }, { once: true })
+      return originalSend.apply(this, args)
+    }
+    window.addEventListener('error', (event) => {
+      push('pageerror', { message: String(event.message || '').slice(0, 2000), source: String(event.filename || '').slice(0, 1000), line: event.lineno || 0 })
+    })
+    window.addEventListener('unhandledrejection', (event) => {
+      push('pageerror', { message: String(event.reason?.message || event.reason || 'unhandledrejection').slice(0, 2000) })
+    })
+    window.__dshufObserver = { events, installedAt: Date.now() }
+    return { installed: true }
+  }
+
+  function readObserver() {
+    const resources = performance.getEntriesByType('resource').slice(-300).map((entry) => ({
+      name: entry.name,
+      type: entry.initiatorType,
+      durationMs: Math.round(entry.duration),
+      transferSize: entry.transferSize,
+    }))
+    return {
+      events: Array.isArray(window.__dshufObserver?.events) ? window.__dshufObserver.events.slice(-1000) : [],
+      resources,
+      installedAt: window.__dshufObserver?.installedAt || null,
+    }
+  }
+
+  function clearObserver() {
+    if (window.__dshufObserver) window.__dshufObserver.events.length = 0
+    return { cleared: true }
+  }
+
+  function installDialogBridge(policy) {
+    if (window.__dshufDialogBridge) {
+      window.__dshufDialogPolicy = { ...window.__dshufDialogPolicy, ...(policy || {}) }
+      return { installed: true, already: true, policy: window.__dshufDialogPolicy }
+    }
+    const events = []
+    const defaultPolicy = { alert: 'accept', confirm: false, prompt: null, ...(policy || {}) }
+    window.__dshufDialogPolicy = defaultPolicy
+    const record = (type, message, response) => {
+      events.push({ type, message: String(message ?? '').slice(0, 2000), response, at: Date.now() })
+      if (events.length > 200) events.splice(0, events.length - 200)
+    }
+    window.alert = function (message) {
+      record('alert', message, null)
+    }
+    window.confirm = function (message) {
+      const response = Boolean(window.__dshufDialogPolicy.confirm)
+      record('confirm', message, response)
+      return response
+    }
+    window.prompt = function (message, defaultValue) {
+      const configured = window.__dshufDialogPolicy.prompt
+      const response = configured === undefined || configured === null
+        ? (defaultValue ?? null)
+        : String(configured)
+      record('prompt', message, response)
+      return response
+    }
+    window.addEventListener('beforeunload', (event) => {
+      record('beforeunload', document.title, null)
+      if (window.__dshufDialogPolicy.beforeunload === false) {
+        event.preventDefault()
+        event.returnValue = ''
+      }
+    })
+    window.__dshufDialogBridge = { events, installedAt: Date.now() }
+    return { installed: true, policy: defaultPolicy }
+  }
+
+  function readDialogBridge() {
+    return {
+      installed: Boolean(window.__dshufDialogBridge),
+      installedAt: window.__dshufDialogBridge?.installedAt || null,
+      policy: window.__dshufDialogPolicy || null,
+      events: Array.isArray(window.__dshufDialogBridge?.events) ? window.__dshufDialogBridge.events.slice(-200) : [],
+    }
+  }
+
+  function configureDialogBridge(policy) {
+    window.__dshufDialogPolicy = { ...(window.__dshufDialogPolicy || {}), ...(policy || {}) }
+    return { policy: window.__dshufDialogPolicy }
+  }
+
   async function handleHostRequest(op, params = {}) {
     if (state.mode === 'readonly' && MUTATING_OPS.has(op)) {
       throw new ExtError('MODE_DENIED', '只读取模式不允许改变页面的操作', '让用户切换模式。')
@@ -640,7 +939,7 @@
 
     switch (op) {
       case 'tabs.list':
-        return state.mode === 'readonly' ? listReadableTabs() : listGroupTabs()
+        return state.mode === 'readonly' ? listReadableTabs(params.windowId) : listGroupTabs(params.windowId)
       case 'tabs.open':
         return openTabInGroup(params.url, params.active === true, params.windowId)
       case 'tabs.navigate':
@@ -650,6 +949,20 @@
         await assertGroupTab(tabId)
         await browser.tabs.remove(tabId)
         return { closed: true, tabId }
+      }
+      case 'tabs.claim': {
+        const tabId = Number(params.tabId)
+        const tab = await browser.tabs.get(tabId)
+        await ensureTabInGroup(tab, tab.windowId)
+        return tabSummary(await browser.tabs.get(tabId))
+      }
+      case 'tabs.release': {
+        const tabId = Number(params.tabId)
+        await assertGroupTab(tabId)
+        try { await browser.tabs.ungroup([tabId]) } catch (error) {
+          throw new ExtError('UNGROUP_FAILED', `无法移出 ${state.groupTitle} 分组: ${error.message || error}`)
+        }
+        return tabSummary(await browser.tabs.get(tabId))
       }
       case 'tabs.select': {
         const tabId = Number(params.tabId)
@@ -661,21 +974,26 @@
       case 'inspect': {
         const tabId = Number(params.tabId)
         await assertReadableTab(tabId)
-        return sendContent(tabId, 'inspect', { ref: params.ref })
+        const target = splitFrameRef(params)
+        return sendContent(tabId, 'inspect', target, target.frame_id)
       }
       case 'snapshot': {
         const tabId = Number(params.tabId)
         await assertReadableTab(tabId)
-        return sendContent(tabId, 'snapshot', { maxChars: params.maxChars })
+        return snapshotTab(tabId, params)
       }
       case 'click': {
         const tabId = Number(params.tabId)
         await assertGroupTab(tabId)
+        const target = splitFrameRef(params)
         let before = null
         try { before = await browser.tabs.get(tabId) } catch { /* ignore */ }
+        const beforeTabs = new Set((before?.windowId === undefined
+          ? []
+          : await browser.tabs.query({ windowId: before.windowId }).catch(() => [])).map((tab) => tab.id))
         let result
         try {
-          result = await sendContent(tabId, 'click', { ref: params.ref })
+          result = await sendContent(tabId, 'click', target, target.frame_id)
         } catch (error) {
           await new Promise((resolve) => setTimeout(resolve, 800))
           let after = null
@@ -691,21 +1009,27 @@
         await new Promise((resolve) => setTimeout(resolve, 700))
         let tab
         try { tab = tabSummary(await browser.tabs.get(tabId)) } catch { tab = null }
-        return { result, tab }
+        const openedTabs = before?.windowId === undefined
+          ? []
+          : (await browser.tabs.query({ windowId: before.windowId }).catch(() => []))
+            .filter((candidate) => !beforeTabs.has(candidate.id) && candidate.id !== tabId)
+            .map(tabSummary)
+        return { result, tab, openedTabs }
       }
       case 'type': {
         const tabId = Number(params.tabId)
         await assertGroupTab(tabId)
+        const target = splitFrameRef(params)
         let before = null
         try { before = await browser.tabs.get(tabId) } catch { /* ignore */ }
         let result
         try {
           result = await sendContent(tabId, 'type', {
-            ref: params.ref,
+            ...target,
             text: params.text,
             clear: params.clear !== false,
             submit: params.submit === true,
-          })
+          }, target.frame_id)
         } catch (error) {
           if (!params.submit) throw error
           await new Promise((resolve) => setTimeout(resolve, 800))
@@ -724,10 +1048,116 @@
         try { tab = tabSummary(await browser.tabs.get(tabId)) } catch { tab = null }
         return { result, tab }
       }
+      case 'hover': {
+        const tabId = Number(params.tabId)
+        await assertReadableTab(tabId)
+        const target = splitFrameRef(params)
+        const result = await sendContent(tabId, 'hover', target, target.frame_id)
+        return { result, tab: tabSummary(await browser.tabs.get(tabId)) }
+      }
+      case 'dblclick':
+      case 'contextmenu': {
+        const tabId = Number(params.tabId)
+        await assertGroupTab(tabId)
+        const target = splitFrameRef(params)
+        const result = await sendContent(tabId, op, target, target.frame_id)
+        await new Promise((resolve) => setTimeout(resolve, 300))
+        return { result, tab: tabSummary(await browser.tabs.get(tabId)) }
+      }
+      case 'pointer': {
+        const tabId = Number(params.tabId)
+        await assertGroupTab(tabId)
+        const target = splitFrameRef(params)
+        const result = await sendContent(tabId, 'pointer', target, target.frame_id)
+        return { result, tab: tabSummary(await browser.tabs.get(tabId)) }
+      }
+      case 'drag': {
+        const tabId = Number(params.tabId)
+        await assertGroupTab(tabId)
+        const target = splitFrameRef(params)
+        const result = await sendContent(tabId, 'drag', target, target.frame_id)
+        await new Promise((resolve) => setTimeout(resolve, 300))
+        return { result, tab: tabSummary(await browser.tabs.get(tabId)) }
+      }
+      case 'upload': {
+        const tabId = Number(params.tabId)
+        await assertGroupTab(tabId)
+        const target = splitFrameRef(params)
+        const result = await sendContent(tabId, 'upload', target, target.frame_id)
+        return { result, tab: tabSummary(await browser.tabs.get(tabId)) }
+      }
+      case 'evaluate': {
+        const tabId = Number(params.tabId)
+        await assertGroupTab(tabId)
+        const target = splitFrameRef(params)
+        const source = String(params.script || '')
+        if (!source.trim()) throw new ExtError('BAD_EVALUATE', 'evaluate 需要 script')
+        if (source.length > 200_000) throw new ExtError('BAD_EVALUATE', '脚本超过 200k 字符')
+        const run = async (code) => {
+          try {
+            // eslint-disable-next-line no-eval
+            const value = await (0, eval)(code)
+            if (value === undefined) return { ok: true, value: null }
+            return { ok: true, value: JSON.parse(JSON.stringify(value)) }
+          } catch (error) {
+            return { ok: false, error: error?.message || String(error) }
+          }
+        }
+        let injection
+        try {
+          [injection] = await executeInPage(tabId, target.frame_id, run, [source], params.world === 'isolated' ? 'ISOLATED' : 'MAIN')
+        } catch (error) {
+          throw new ExtError('EVALUATE_FAILED', `evaluate 执行失败: ${error.message || error}`, '页面 CSP 或 Firefox 版本可能不允许该脚本。')
+        }
+        const result = injection?.result
+        if (!result || result.ok !== true) {
+          throw new ExtError('EVALUATE_FAILED', result?.error || 'evaluate 没有返回结果')
+        }
+        return { value: result.value, tab: tabSummary(await browser.tabs.get(tabId)) }
+      }
+      case 'observe': {
+        const tabId = Number(params.tabId)
+        await assertReadableTab(tabId)
+        const action = String(params.action || 'read')
+        if (action === 'install' && state.mode === 'readonly') {
+          throw new ExtError('MODE_DENIED', '只读取模式不允许安装页面观察器', '让用户切换模式，或只读取已有的 performance 数据。')
+        }
+        const target = splitFrameRef(params)
+        const fn = action === 'install' ? installObserver : action === 'clear' ? clearObserver : readObserver
+        let injection
+        try {
+          [injection] = await executeInPage(tabId, target.frame_id, fn, [], 'MAIN')
+        } catch (error) {
+          throw new ExtError('OBSERVE_FAILED', `观察器执行失败: ${error.message || error}`, '页面 CSP 或 Firefox 版本可能不允许 main world 脚本。')
+        }
+        return { action, value: injection?.result ?? null, tab: tabSummary(await browser.tabs.get(tabId)) }
+      }
+      case 'dialog': {
+        const tabId = Number(params.tabId)
+        const action = String(params.action || 'read')
+        if (action === 'read') await assertReadableTab(tabId)
+        else await assertGroupTab(tabId)
+        if (state.mode === 'readonly' && action !== 'read') {
+          throw new ExtError('MODE_DENIED', '只读取模式不允许安装/配置对话框桥', '让用户切换模式。')
+        }
+        const target = splitFrameRef(params)
+        const fn = action === 'install' ? installDialogBridge
+          : action === 'configure' ? configureDialogBridge
+            : readDialogBridge
+        const args = action === 'install' || action === 'configure' ? [params.policy || {}] : []
+        let injection
+        try {
+          [injection] = await executeInPage(tabId, target.frame_id, fn, args, 'MAIN')
+        } catch (error) {
+          throw new ExtError('DIALOG_FAILED', `对话框桥执行失败: ${error.message || error}`, '页面 CSP 或 Firefox 版本可能不允许 main world 脚本。')
+        }
+        return { action, value: injection?.result ?? null, tab: tabSummary(await browser.tabs.get(tabId)) }
+      }
       case 'press': {
         const tabId = Number(params.tabId)
         await assertGroupTab(tabId)
-        const result = await sendContent(tabId, 'press', { key: params.key })
+        const target = splitFrameRef(params)
+        const result = await sendContent(tabId, 'press', target, target.frame_id)
         await new Promise((resolve) => setTimeout(resolve, 300))
         let tab
         try { tab = tabSummary(await browser.tabs.get(tabId)) } catch { tab = null }
@@ -736,23 +1166,42 @@
       case 'scroll': {
         const tabId = Number(params.tabId)
         await assertReadableTab(tabId)
+        const target = splitFrameRef(params)
         return sendContent(tabId, 'scroll', {
+          ...target,
           direction: params.direction,
           amount: params.amount,
-          ref: params.ref,
-        })
+          ref: target.ref,
+        }, target.frame_id)
       }
       case 'wait': {
         const tabId = Number(params.tabId)
         await assertReadableTab(tabId)
+        const target = splitFrameRef(params)
         return sendContent(tabId, 'wait', {
+          ...target,
           text: params.text,
           selector: params.selector,
+          url: params.url,
+          state: params.state,
+          value: params.value,
+          gone: params.gone === true,
           timeoutMs: params.timeoutMs,
-        })
+        }, target.frame_id)
       }
       case 'screenshot': {
         const tabId = Number(params.tabId)
+        const target = splitFrameRef(params)
+        if (params.fullPage === true || params.ref || params.selector || params.role || params.name || params.target_text || params.test_id) {
+          await assertReadableTab(tabId)
+          const captured = await sendContent(tabId, 'screenshot', {
+            ...target,
+            fullPage: params.fullPage === true,
+            format: params.format === 'jpeg' ? 'jpeg' : 'png',
+            quality: params.quality,
+          }, target.frame_id)
+          return { ...captured, tab: tabSummary(await browser.tabs.get(tabId)) }
+        }
         const dataUrl = await captureTab(tabId, params.format === 'jpeg' ? 'jpeg' : 'png')
         let tab
         try { tab = tabSummary(await browser.tabs.get(tabId)) } catch { tab = null }
@@ -760,23 +1209,34 @@
       }
       case 'annotation.start': {
         const tabId = params.tabId ? Number(params.tabId) : await activeTabId()
+        if (params.agent === true) await assertGroupTab(tabId)
+        const target = splitFrameRef(params)
         const tab = await browser.tabs.get(tabId)
         if (isRestrictedUrl(tab.url || tab.pendingUrl)) {
           throw new ExtError('UNSUPPORTED_PAGE', '这个页面不能注释', '换一个普通 http(s) 页面。')
         }
-        await ensureContent(tabId)
-        await sendContent(tabId, 'annotation.start', {
+        await ensureContent(tabId, target.frame_id)
+        const result = await sendContent(tabId, 'annotation.start', {
+          ...target,
           mode: params.mode || 'element',
           requestId: params.requestId || null,
           hint: params.hint || '',
-        })
+        }, target.frame_id)
+        if (result?.started === false) {
+          throw new ExtError(
+            'ANNOTATION_LIMIT',
+            `本页最多 20 条网页注释${result.limit ? `（limit ${result.limit}）` : ''}`,
+            '发送或删除已有注释后再开始，或刷新页面。',
+          )
+        }
         state.lastAnnotationTabId = tabId
         return { started: true, tab: tabSummary(tab) }
       }
       case 'annotation.cancel': {
         const tabId = params.tabId ? Number(params.tabId) : state.lastAnnotationTabId
+        const target = splitFrameRef(params)
         if (tabId) {
-          try { await sendContent(tabId, 'annotation.cancel', { requestId: params.requestId || null }) } catch { /* ignore */ }
+          try { await sendContent(tabId, 'annotation.cancel', { requestId: params.requestId || null }, target.frame_id) } catch { /* ignore */ }
         }
         return { cancelled: true }
       }
@@ -786,11 +1246,13 @@
         for (const item of items) {
           const tabId = Number(item?.tabId)
           if (!Number.isInteger(tabId) || tabId <= 0) continue
-          if (!byTab.has(tabId)) byTab.set(tabId, [])
-          byTab.get(tabId).push(item)
+          const frameId = Number.isInteger(Number(item?.frameId)) ? Number(item.frameId) : 0
+          const key = `${tabId}:${frameId}`
+          if (!byTab.has(key)) byTab.set(key, { tabId, frameId, items: [] })
+          byTab.get(key).items.push(item)
         }
-        for (const [tabId, entries] of byTab) {
-          try { await sendContent(tabId, 'annotation.sync', { items: entries }) } catch { /* tab may be gone */ }
+        for (const entry of byTab.values()) {
+          try { await sendContent(entry.tabId, 'annotation.sync', { items: entry.items }, entry.frameId) } catch { /* tab may be gone */ }
         }
         return { synced: items.length }
       }
@@ -799,10 +1261,77 @@
       case 'annotation.clear': {
         const ids = Array.isArray(params.ids) ? params.ids.map(String) : []
         const tabs = Array.isArray(params.tabs) ? params.tabs.map(Number).filter((id) => Number.isInteger(id) && id > 0) : []
-        for (const tabId of tabs) {
-          try { await sendContent(tabId, 'annotation.clear', { ids }) } catch { /* tab may be gone */ }
+        const frames = Array.isArray(params.frames) ? params.frames : []
+        for (const [index, tabId] of tabs.entries()) {
+          const frameId = Number.isInteger(Number(frames[index])) ? Number(frames[index]) : 0
+          try { await sendContent(tabId, 'annotation.clear', { ids }, frameId) } catch { /* tab may be gone */ }
         }
         return { cleared: ids.length, tabs: tabs.length }
+      }
+      case 'download': {
+        const url = String(params.url || '')
+        if (!/^https?:|^data:|^blob:/i.test(url)) {
+          throw new ExtError('BAD_DOWNLOAD_URL', '下载只支持 http(s)/data/blob URL')
+        }
+        const options = {
+          url,
+          saveAs: params.saveAs === true,
+          conflictAction: params.conflictAction || 'uniquify',
+        }
+        if (params.filename) options.filename = String(params.filename).slice(0, 240)
+        const id = await browser.downloads.download(options)
+        const summary = params.wait === false ? null : await waitForDownload(id, params.timeout_ms)
+        return { id, download: summary }
+      }
+      case 'downloads.list': {
+        const query = {}
+        if (params.id !== undefined && params.id !== null) query.id = Number(params.id)
+        if (params.limit) query.limit = Math.max(1, Math.min(Number(params.limit) || 20, 100))
+        if (params.state) query.state = String(params.state)
+        const items = await browser.downloads.search(query)
+        return { items: (items || []).map(downloadSummary) }
+      }
+      case 'downloads.wait':
+        return { download: await waitForDownload(params.id, params.timeout_ms) }
+      case 'data': {
+        const source = String(params.source || 'history')
+        if (source === 'history') {
+          const items = await browser.history.search({
+            text: String(params.query || ''),
+            maxResults: Math.max(1, Math.min(Number(params.limit) || 50, 500)),
+            startTime: Number(params.startTime) || 0,
+          })
+          return { source, items }
+        }
+        if (source === 'bookmarks') {
+          const items = await browser.bookmarks.search(String(params.query || ''))
+          return { source, items: items.slice(0, Math.max(1, Math.min(Number(params.limit) || 50, 500))) }
+        }
+        if (source === 'downloads') {
+          const query = { limit: Math.max(1, Math.min(Number(params.limit) || 50, 100)) }
+          if (params.state) query.state = String(params.state)
+          const items = await browser.downloads.search(query)
+          return { source, items: (items || []).map(downloadSummary) }
+        }
+        if (source === 'cookies') {
+          const url = String(params.url || '')
+          if (!/^https?:/i.test(url)) throw new ExtError('BAD_DATA_QUERY', 'cookies 查询需要 http(s) URL')
+          const items = await browser.cookies.getAll({ url, name: params.name || undefined })
+          return {
+            source,
+            items: items.map((cookie) => ({
+              name: cookie.name,
+              value: cookie.value,
+              domain: cookie.domain,
+              path: cookie.path,
+              secure: cookie.secure,
+              httpOnly: cookie.httpOnly,
+              sameSite: cookie.sameSite,
+              expirationDate: cookie.expirationDate,
+            })),
+          }
+        }
+        throw new ExtError('BAD_DATA_QUERY', `未知数据源: ${source}`)
       }
       case 'status':
         return publicState()
@@ -824,11 +1353,14 @@
       throw new ExtError('UNSUPPORTED_PAGE', '这个页面不能注释', '换一个普通 http(s) 页面。')
     }
     await ensureContent(tabId)
-    await sendContent(tabId, 'annotation.start', {
+    const result = await sendContent(tabId, 'annotation.start', {
       mode,
       requestId: null,
       hint: '在页面上点选元素、选中文字或框选区域，然后发送给 DSH。',
     })
+    if (result?.started === false) {
+      throw new ExtError('ANNOTATION_LIMIT', `本页最多 20 条网页注释`, '发送或删除已有注释后再开始，或刷新页面。')
+    }
     state.lastAnnotationTabId = tabId
     return { started: true, tabId, title: tab.title || '', url: tab.url || '' }
   }
@@ -898,6 +1430,7 @@
       const payload = {
         ...(message.payload || {}),
         tabId: sender.tab.id,
+        frameId: sender.frameId || 0,
         page: {
           url: message.payload?.page?.url || sender.tab.url || '',
           title: message.payload?.page?.title || sender.tab.title || '',
@@ -946,6 +1479,7 @@
         const payload = {
           ...(message.payload || {}),
           tabId: sender.tab.id,
+          frameId: sender.frameId || 0,
           inDshGroup,
           page: {
             url: message.payload?.page?.url || sender.tab.url || '',
@@ -991,6 +1525,44 @@
       try { await browser.tabs.group({ tabIds: [tab.id], groupId: opener.groupId }) } catch { /* ignore */ }
     }).catch(() => {})
   })
+
+  browser.tabs.onUpdated.addListener((tabId, info) => {
+    if (info.status !== 'complete' || !state.connected) return
+    isDshGroupTab(tabId).then((inGroup) => {
+      if (!inGroup) return
+      return requestHost('annotation.pending', { tabId }).then((result) => {
+        const items = Array.isArray(result?.items) ? result.items : []
+        if (items.length === 0) return undefined
+        const byFrame = new Map()
+        for (const item of items) {
+          const frameId = Number.isInteger(Number(item?.frameId)) ? Number(item.frameId) : 0
+          if (!byFrame.has(frameId)) byFrame.set(frameId, [])
+          byFrame.get(frameId).push(item)
+        }
+        return Promise.all([...byFrame.entries()].map(([frameId, entries]) => (
+          sendContent(tabId, 'annotation.sync', { items: entries }, frameId).catch(() => {})
+        )))
+      })
+    }).catch(() => {})
+  })
+
+  if (browser.downloads?.onCreated) {
+    browser.downloads.onCreated.addListener((item) => {
+      downloads.set(item.id, item)
+      void sendEvent('download', downloadSummary(item))
+    })
+  }
+  if (browser.downloads?.onChanged) {
+    browser.downloads.onChanged.addListener((delta) => {
+      const current = downloads.get(delta.id)
+      const merged = current ? { ...current } : { id: delta.id }
+      for (const [key, value] of Object.entries(delta)) {
+        if (key !== 'id' && value && typeof value === 'object' && 'current' in value) merged[key] = value.current
+      }
+      downloads.set(delta.id, merged)
+      void sendEvent('download', downloadSummary(merged))
+    })
+  }
 
   browser.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name === KEEPALIVE_ALARM || alarm.name === KEEPALIVE_ALARM_2) {

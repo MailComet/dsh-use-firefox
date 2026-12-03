@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { readFile, unlink, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { Bridge, BridgeError, DEFAULT_PORT, PROTOCOL_VERSION } from './bridge.js'
 import {
   annotationsPath,
@@ -19,6 +19,7 @@ import {
   formatAnnotationText,
   formatApprovalReason,
   formatBridgeError,
+  formatFrameSnapshot,
   formatSnapshot,
   formatTab,
   formatTabs,
@@ -91,15 +92,22 @@ export class Runtime {
     this.pendingAnnotations = []
     this.picks = new Map()
     this.sessionTabs = new Map()
+    this.tabOwners = new Map()
     this.annotationCreateChain = Promise.resolve()
     this.annotations = new Map()
     this.annotationQueue = []
+    this.downloads = new Map()
     this.focusedSessionId = null
     this.annotationMode = 'element'
     this.started = false
     this.pluginVersion = PLUGIN_VERSION
     this.groupTitle = config.groupTitle || 'DSH'
     this.groupColor = config.groupColor || 'blue'
+    this.rules = Array.isArray(config.rules)
+      ? config.rules
+        .filter((rule) => rule && typeof rule.pattern === 'string' && normalizeMode(rule.mode, null))
+        .map((rule) => ({ pattern: rule.pattern, mode: normalizeMode(rule.mode, 'full') }))
+      : []
     this.requestTimeoutMs = Number(config.requestTimeoutMs || 60_000)
     this.annotationTimeoutMs = Number(config.annotationTimeoutMs || 120_000)
     this.maxSnapshotChars = Number(config.maxSnapshotChars || 20_000)
@@ -201,6 +209,7 @@ export class Runtime {
         label: item.label,
         comment: item.comment,
         tabId: item.tabId,
+        frameId: item.frameId ?? 0,
       }))
       .filter((item) => Number.isInteger(item.tabId) && item.tabId > 0)
     if (items.length === 0) return
@@ -243,7 +252,7 @@ export class Runtime {
     const tabId = Number(record.tabId)
     if (Number.isInteger(tabId) && tabId > 0 && this.bridge) {
       void Promise.resolve()
-        .then(() => this.bridge.request('annotation.clear', { ids: [key], tabs: [tabId] }, { timeoutMs: 10_000 }))
+        .then(() => this.bridge.request('annotation.clear', { ids: [key], tabs: [tabId], frames: [Number(record.frameId) || 0] }, { timeoutMs: 10_000 }))
         .catch((error) => this.logger.debug?.(`use-firefox marker clear failed: ${error.message}`))
     }
     await appendJsonl(annotationsPath(this.home), { op: 'delete', id: key, at: new Date().toISOString() })
@@ -295,7 +304,7 @@ export class Runtime {
       pick.reject?.(new BridgeError('SHUTDOWN', 'DSH 插件已关闭'))
     }
     this.picks.clear()
-    if (this.bridge) await this.bridge.close()
+    if (this.bridge?.close) await this.bridge.close()
     this.bridge = null
     this.started = false
   }
@@ -346,6 +355,22 @@ export class Runtime {
     return next
   }
 
+  modeFor(url) {
+    let selected = this.mode
+    const value = String(url || '')
+    if (!value) return selected
+    for (const rule of this.rules) {
+      let matched = false
+      try {
+        matched = new RegExp(rule.pattern, 'i').test(value)
+      } catch {
+        matched = value.includes(rule.pattern)
+      }
+      if (matched) selected = rule.mode
+    }
+    return selected
+  }
+
   setAnnotationMode(mode, source = 'user') {
     const next = normalizeAnnotationMode(mode)
     this.annotationMode = next
@@ -374,6 +399,11 @@ export class Runtime {
       this.logger.info?.(`use-firefox extension: ${oneLine(data?.message || data, 500)}`)
       return
     }
+    if (event === 'download') {
+      const id = data?.id
+      if (id !== undefined && id !== null) this.downloads.set(String(id), data)
+      return
+    }
     this.logger.debug?.(`use-firefox unknown extension event: ${event}`)
   }
 
@@ -381,6 +411,12 @@ export class Runtime {
     if (op === 'annotation.create') return this.createAnnotation(client, params)
     if (op === 'annotation.update') return this.updateAnnotation(params?.id, params?.comment)
     if (op === 'annotation.delete') return this.deleteAnnotation(params?.id)
+    if (op === 'annotation.pending') {
+      const tabId = Number(params?.tabId)
+      return {
+        items: this.pendingAnnotationViews().filter((item) => Number.isInteger(tabId) && Number(item.tabId) === tabId),
+      }
+    }
     if (op === 'mode.set') {
       const mode = this.setMode(params?.mode, 'user')
       return { mode, modeLabel: MODE_LABELS[mode] }
@@ -452,6 +488,7 @@ export class Runtime {
       screenshotPartial: payload.screenshotPartial === true,
       imagePath,
       tabId: Number.isInteger(payload.tabId) ? payload.tabId : null,
+      frameId: Number.isInteger(Number(payload.frameId)) ? Number(payload.frameId) : 0,
       inDshGroup: typeof payload.inDshGroup === 'boolean' ? payload.inDshGroup : null,
       requestId: payload.requestId ?? null,
       delivered: false,
@@ -462,14 +499,13 @@ export class Runtime {
     const requestId = typeof payload.requestId === 'string' ? payload.requestId : null
     const pick = requestId ? this.picks.get(requestId) : null
     if (pick) {
-      const text = formatAnnotationText({ ...payload, note: comment }, id)
+      const text = formatAnnotationText({ ...payload, note: comment, imagePath }, id)
       this.settlePick(requestId, null, text)
       record.delivered = true
     } else {
       this.annotationQueue.push(id)
     }
     await this.persistAnnotation(record)
-    this.syncPendingMarkers()
     await this.audit({
       type: 'annotation-create',
       id,
@@ -495,6 +531,7 @@ export class Runtime {
       seq: Number.isFinite(seq) ? seq : null,
       sessionId: record.sessionId ?? null,
       tabId: record.tabId ?? null,
+      frameId: record.frameId ?? null,
       inDshGroup: record.inDshGroup ?? null,
       orphaned: record.orphaned === true,
       label,
@@ -503,6 +540,9 @@ export class Runtime {
       page: record.page,
       selector: record.selector,
       tag: record.tag,
+      kind: record.kind,
+      rect: record.rect,
+      pageRect: record.pageRect,
       details: record.details,
       createdAt: record.createdAt,
       updatedAt: record.updatedAt ?? null,
@@ -713,6 +753,7 @@ ${JSON.stringify(evidence)}
           .then(() => this.bridge.request('annotation.clear', {
             ids: records.map((record) => record.id),
             tabs,
+            frames: records.map((record) => Number(record.frameId) || 0),
           }, { timeoutMs: 10_000 }))
           .catch((error) => this.logger.debug?.(`use-firefox marker clear failed: ${error.message}`))
       }
@@ -810,76 +851,115 @@ ${JSON.stringify(evidence)}
     return this.bridge.request(op, params, {
       timeoutMs: options.timeoutMs || this.requestTimeoutMs,
       clientId: options.clientId,
+      signal: options.signal,
     })
   }
 
-  async listTabs() {
-    return this.request('tabs.list', {}, { timeoutMs: 15_000 })
+  async listTabs(options = {}) {
+    return this.request('tabs.list', {
+      windowId: options.windowId,
+    }, { timeoutMs: 15_000, clientId: options.clientId, signal: options.signal })
   }
 
-  async resolveTabId(agent, tabId) {
+  sessionTabKey(agent, clientId) {
+    return `${agent?.id || 'default'}:${clientId || 'active'}`
+  }
+
+  tabOwnerKey(tabId, clientId) {
+    return `${clientId || 'active'}:${Number(tabId)}`
+  }
+
+  assertTabOwner(agent, tabId, clientId, claim = false) {
+    const key = this.tabOwnerKey(tabId, clientId)
+    const owner = this.tabOwners.get(key)
+    const self = agent?.id || 'default'
+    if (owner && owner !== self) {
+      throw new BridgeError('TAB_BUSY', `标签页 ${tabId} 正被另一个 Agent 使用`, '换一个标签页，或先让另一个任务结束/调用 browser_tabs action=cleanup。')
+    }
+    if (!owner && claim) this.tabOwners.set(key, self)
+    return owner || self
+  }
+
+  async resolveTabId(agent, tabId, options = {}) {
     const explicit = tabId === undefined || tabId === null || tabId === '' ? null : Number(tabId)
     if (explicit !== null && Number.isFinite(explicit)) {
-      this.sessionTabs.set(agent?.id || 'default', explicit)
+      this.assertTabOwner(agent, explicit, options.clientId, true)
+      this.sessionTabs.set(this.sessionTabKey(agent, options.clientId), explicit)
       return explicit
     }
-    const remembered = this.sessionTabs.get(agent?.id || 'default')
-    if (remembered) return remembered
-    const tabs = await this.listTabs()
+    const remembered = this.sessionTabs.get(this.sessionTabKey(agent, options.clientId))
+    if (remembered) {
+      this.assertTabOwner(agent, remembered, options.clientId, true)
+      return remembered
+    }
+    const tabs = await this.listTabs(options)
     const list = Array.isArray(tabs) ? tabs : []
     if (list.length === 0) {
       throw new BridgeError('NO_DSH_TAB', 'DSH 分组里还没有标签页', '如果正在处理网页注释，直接使用注释截图/证据，不要为了核对而重开页面；否则先调用 browser_navigate 或 browser_tabs action=open。')
     }
     const chosen = list.find((tab) => tab.active) || list[0]
-    this.sessionTabs.set(agent?.id || 'default', chosen.tabId)
+    this.assertTabOwner(agent, chosen.tabId, options.clientId, true)
+    this.sessionTabs.set(this.sessionTabKey(agent, options.clientId), chosen.tabId)
     return chosen.tabId
   }
 
-  async tabInfo(tabId) {
-    const tabs = await this.listTabs()
+  async tabInfo(tabId, options = {}) {
+    const tabs = await this.listTabs(options)
     return (Array.isArray(tabs) ? tabs : []).find((tab) => tab.tabId === tabId) || null
   }
 
-  async openTab(agent, { url, active = false, windowId } = {}) {
+  async openTab(agent, { url, active = false, windowId, clientId } = {}) {
     if (!url) throw new BridgeError('BAD_URL', '打开标签页需要 url')
-    const tab = await this.request('tabs.open', { url, active: active === true, windowId }, { timeoutMs: Math.max(this.requestTimeoutMs, 25_000) })
-    if (tab?.tabId) this.sessionTabs.set(agent?.id || 'default', tab.tabId)
+    const tab = await this.request('tabs.open', { url, active: active === true, windowId }, { timeoutMs: Math.max(this.requestTimeoutMs, 25_000), clientId })
+    if (tab?.tabId) {
+      this.sessionTabs.set(this.sessionTabKey(agent, clientId), tab.tabId)
+      this.tabOwners.set(this.tabOwnerKey(tab.tabId, clientId), agent?.id || 'default')
+    }
     void this.audit({ type: 'action', action: 'tabs.open', tab, url })
     return tab
   }
 
-  async navigate(agent, { url, tabId, active = false } = {}) {
+  async navigate(agent, { url, tabId, active = false, windowId, clientId } = {}) {
     if (!url) throw new BridgeError('BAD_URL', 'navigate 需要 url')
+    if (tabId) this.assertTabOwner(agent, Number(tabId), clientId, true)
     const tab = tabId
-      ? await this.request('tabs.navigate', { url, tabId, active: active === true }, { timeoutMs: Math.max(this.requestTimeoutMs, 25_000) })
-      : await this.openTab(agent, { url, active })
+      ? await this.request('tabs.navigate', { url, tabId, active: active === true }, { timeoutMs: Math.max(this.requestTimeoutMs, 25_000), clientId })
+      : await this.openTab(agent, { url, active, windowId, clientId })
     const target = tab?.tabId || tabId
-    if (target) this.sessionTabs.set(agent?.id || 'default', target)
+    if (target) this.sessionTabs.set(this.sessionTabKey(agent, clientId), target)
     void this.audit({ type: 'action', action: 'navigate', tab: target, url })
     return tab
   }
 
-  async closeTab(agent, tabId) {
-    const row = await this.request('tabs.close', { tabId })
-    if (this.sessionTabs.get(agent?.id || 'default') === tabId) this.sessionTabs.delete(agent?.id || 'default')
+  async closeTab(agent, tabId, options = {}) {
+    const row = await this.request('tabs.close', { tabId }, { clientId: options.clientId })
+    const key = this.sessionTabKey(agent, options.clientId)
+    if (this.sessionTabs.get(key) === tabId) this.sessionTabs.delete(key)
+    this.tabOwners.delete(this.tabOwnerKey(tabId, options.clientId))
     void this.audit({ type: 'action', action: 'tabs.close', tab: tabId })
     return row
   }
 
-  async selectTab(agent, tabId) {
-    const row = await this.request('tabs.select', { tabId })
-    this.sessionTabs.set(agent?.id || 'default', tabId)
+  async selectTab(agent, tabId, options = {}) {
+    this.assertTabOwner(agent, tabId, options.clientId, true)
+    const row = await this.request('tabs.select', { tabId }, { clientId: options.clientId })
+    this.sessionTabs.set(this.sessionTabKey(agent, options.clientId), tabId)
     void this.audit({ type: 'action', action: 'tabs.select', tab: tabId })
     return row
   }
 
-  async inspect(agent, tabId, ref) {
-    const tab = await this.resolveTabId(agent, tabId)
-    return this.request('inspect', { tabId: tab, ref }, { timeoutMs: 15_000 })
+  async inspect(agent, tabId, ref, options = {}) {
+    const tab = await this.resolveTabId(agent, tabId, options)
+    return this.request('inspect', {
+      tabId: tab,
+      ref,
+      ...options,
+    }, { timeoutMs: 15_000, clientId: options.clientId, signal: options.signal })
   }
 
   async authorize(exec, input) {
-    const decision = modeDecision(this.mode, input)
+    const effectiveMode = this.modeFor(input.url || input.tab?.url)
+    const decision = modeDecision(effectiveMode, input)
     if (decision.denied) {
       throw new BridgeError('MODE_DENIED', decision.reason || '当前模式不允许该操作', '让用户切换模式；模式只能由用户修改。')
     }
@@ -895,7 +975,7 @@ ${JSON.stringify(evidence)}
       tab: input.tab,
       text: input.text,
     })
-    void this.audit({ type: 'approval', action: input.action, reason, mode: this.mode })
+    void this.audit({ type: 'approval', action: input.action, reason, mode: effectiveMode })
     const outcome = await approval.request({
       agent: exec.agent,
       toolName: input.toolName || 'browser',
@@ -908,36 +988,180 @@ ${JSON.stringify(evidence)}
     return { ...decision, approval: outcome }
   }
 
-  async snapshot(agent, tabId, maxChars) {
-    const tab = await this.resolveTabId(agent, tabId)
-    const snapshot = await this.request('snapshot', { tabId: tab, maxChars: maxChars || this.maxSnapshotChars })
-    const info = await this.tabInfo(tab)
-    return formatSnapshot(snapshot, info)
+  async snapshot(agent, tabId, options = {}) {
+    const tab = await this.resolveTabId(agent, tabId, options)
+    const snapshot = await this.request('snapshot', {
+      tabId: tab,
+      frame_id: options.frameId,
+      max_chars: options.maxChars || this.maxSnapshotChars,
+      text_offset: options.textOffset,
+      element_offset: options.elementOffset,
+      element_limit: options.elementLimit,
+      include_clickables: options.includeClickables,
+    }, { timeoutMs: options.timeoutMs || 20_000, clientId: options.clientId, signal: options.signal })
+    const info = await this.tabInfo(tab, { clientId: options.clientId })
+    if (Array.isArray(snapshot?.frames)) return formatFrameSnapshot(snapshot.frames, info)
+    return formatSnapshot(snapshot?.top || snapshot, info)
   }
 
-  async action(agent, op, tabId, params = {}) {
-    const tab = await this.resolveTabId(agent, tabId)
-    return this.request(op, { tabId: tab, ...params })
+  async action(agent, op, tabId, params = {}, options = {}) {
+    const tab = await this.resolveTabId(agent, tabId, options)
+    return this.request(op, { tabId: tab, ...params }, { clientId: options.clientId, signal: options.signal })
   }
 
-  async screenshot(agent, tabId, format = 'png') {
-    const tab = await this.resolveTabId(agent, tabId)
-    const result = await this.request('screenshot', { tabId: tab, format }, { timeoutMs: 30_000 })
+  async screenshot(agent, tabId, options = {}) {
+    const tab = await this.resolveTabId(agent, tabId, options)
+    const result = await this.request('screenshot', {
+      tabId: tab,
+      format: options.format || 'png',
+      fullPage: options.fullPage === true,
+      quality: options.quality,
+      ref: options.ref,
+      selector: options.selector,
+      role: options.role,
+      name: options.name,
+      target_text: options.targetText,
+      test_id: options.testId,
+      index: options.index,
+      frame_id: options.frameId,
+    }, { timeoutMs: options.timeoutMs || 60_000, clientId: options.clientId, signal: options.signal })
     if (!result?.dataUrl) throw new BridgeError('BAD_SCREENSHOT', '扩展没有返回截图')
     const { mediaType, buffer } = parseDataUrl(result.dataUrl)
     const ext = mediaType === 'image/jpeg' ? 'jpg' : 'png'
     const name = `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 6)}.${ext}`
     const file = join(screenshotsDir(this.home), name)
     await writeFile(file, buffer, { mode: 0o600 })
-    void this.audit({ type: 'action', action: 'screenshot', tab, file, bytes: buffer.length })
-    return { file, bytes: buffer.length, tab: result.tab || (await this.tabInfo(tab)) }
+    void this.audit({ type: 'action', action: 'screenshot', tab, file, bytes: buffer.length, fullPage: options.fullPage === true })
+    return {
+      file,
+      bytes: buffer.length,
+      width: result.width,
+      height: result.height,
+      fullPage: result.fullPage === true,
+      tab: result.tab || (await this.tabInfo(tab, { clientId: options.clientId })),
+    }
   }
 
-  async annotate(exec, { tabId, prompt = '', wait = true, timeoutMs } = {}) {
+  async upload(agent, { tabId, paths = [], ref, selector, role, name, targetText, testId, index, frameId, clientId } = {}) {
+    const list = (Array.isArray(paths) ? paths : [paths]).filter(Boolean).map(String)
+    if (list.length === 0) throw new BridgeError('BAD_UPLOAD', '上传需要至少一个文件路径')
+    const files = []
+    let total = 0
+    for (const file of list) {
+      let data
+      try { data = await readFile(file) } catch (error) {
+        throw new BridgeError('UPLOAD_READ_FAILED', `无法读取文件 ${file}: ${error.message}`)
+      }
+      total += data.length
+      if (data.length > 25 * 1024 * 1024 || total > 80 * 1024 * 1024) {
+        throw new BridgeError('UPLOAD_TOO_LARGE', '上传文件超过 25MB/80MB 限制')
+      }
+      const ext = file.toLowerCase().split('.').pop()
+      const type = ext === 'png' ? 'image/png'
+        : (ext === 'jpg' || ext === 'jpeg') ? 'image/jpeg'
+          : ext === 'gif' ? 'image/gif'
+            : ext === 'webp' ? 'image/webp'
+              : ext === 'pdf' ? 'application/pdf'
+                : ext === 'txt' || ext === 'csv' ? 'text/plain'
+                  : 'application/octet-stream'
+      files.push({ name: basename(file), type, data: data.toString('base64'), bytes: data.length })
+    }
+    const tab = await this.resolveTabId(agent, tabId, { clientId })
+    const result = await this.request('upload', {
+      tabId: tab,
+      ref,
+      selector,
+      role,
+      name,
+      target_text: targetText,
+      test_id: testId,
+      index,
+      frame_id: frameId,
+      files,
+    }, { timeoutMs: 60_000, clientId })
+    void this.audit({ type: 'action', action: 'upload', tab, files: files.map((file) => ({ name: file.name, type: file.type, bytes: file.bytes })) })
+    return result
+  }
+
+  async download({ url, filename, wait = true, timeoutMs, clientId } = {}) {
+    if (!url) throw new BridgeError('BAD_URL', 'download 需要 url')
+    const result = await this.request('download', {
+      url,
+      filename,
+      wait: wait !== false,
+      timeout_ms: timeoutMs,
+    }, { timeoutMs: Math.max(Number(timeoutMs) || 60_000, 5_000), clientId })
+    void this.audit({ type: 'action', action: 'download', url, download: result?.download?.id })
+    return result
+  }
+
+  async downloads({ id, state, limit = 20, wait = false, timeoutMs, clientId } = {}) {
+    if (wait) {
+      return this.request('downloads.wait', { id, timeout_ms: timeoutMs }, { timeoutMs: Math.max(Number(timeoutMs) || 60_000, 5_000), clientId })
+    }
+    return this.request('downloads.list', { id, state, limit }, { timeoutMs: 15_000, clientId })
+  }
+
+  async evaluate(agent, { tabId, script, frameId, world, clientId } = {}) {
+    const tab = await this.resolveTabId(agent, tabId, { clientId })
+    const result = await this.request('evaluate', { tabId: tab, script, frame_id: frameId, world }, { timeoutMs: 30_000, clientId })
+    void this.audit({ type: 'action', action: 'evaluate', tab, bytes: String(script || '').length })
+    return result
+  }
+
+  async observe(agent, { tabId, action = 'read', frameId, clientId } = {}) {
+    const tab = await this.resolveTabId(agent, tabId, { clientId })
+    return this.request('observe', { tabId: tab, action, frame_id: frameId }, { timeoutMs: 20_000, clientId })
+  }
+
+  async dialog(agent, { tabId, action = 'read', policy, frameId, clientId } = {}) {
+    const tab = await this.resolveTabId(agent, tabId, { clientId })
+    return this.request('dialog', { tabId: tab, action, policy, frame_id: frameId }, { timeoutMs: 20_000, clientId })
+  }
+
+  async data({ source, query, url, name, state, limit, startTime, clientId } = {}) {
+    return this.request('data', { source, query, url, name, state, limit, startTime }, { timeoutMs: 20_000, clientId })
+  }
+
+  async claimTab(agent, tabId, { clientId } = {}) {
+    const row = await this.request('tabs.claim', { tabId }, { clientId })
+    this.sessionTabs.set(this.sessionTabKey(agent, clientId), tabId)
+    this.tabOwners.set(this.tabOwnerKey(tabId, clientId), agent?.id || 'default')
+    void this.audit({ type: 'action', action: 'tabs.claim', tab: tabId })
+    return row
+  }
+
+  async releaseTab(agent, tabId, { clientId } = {}) {
+    const row = await this.request('tabs.release', { tabId }, { clientId })
+    const key = this.sessionTabKey(agent, clientId)
+    if (this.sessionTabs.get(key) === tabId) this.sessionTabs.delete(key)
+    this.tabOwners.delete(this.tabOwnerKey(tabId, clientId))
+    void this.audit({ type: 'action', action: 'tabs.release', tab: tabId })
+    return row
+  }
+
+  async cleanupTabs(agent, { clientId } = {}) {
+    const self = agent?.id || 'default'
+    const prefix = clientId ? `${clientId}:` : ''
+    const ids = [...this.tabOwners.entries()]
+      .filter(([key, owner]) => owner === self && (!prefix || key.startsWith(prefix)))
+      .map(([key]) => Number(key.slice(key.lastIndexOf(':') + 1)))
+      .filter((tabId) => Number.isInteger(tabId) && tabId > 0)
+    const closed = []
+    for (const tabId of ids) {
+      try {
+        await this.closeTab(agent, tabId, { clientId })
+        closed.push(tabId)
+      } catch { /* already gone or owned elsewhere */ }
+    }
+    return { closed }
+  }
+
+  async annotate(exec, { tabId, prompt = '', wait = true, timeoutMs, clientId, frameId } = {}) {
     if (exec?.signal?.aborted) throw new BridgeError('CANCELLED', '注释请求已取消')
-    const tab = await this.resolveTabId(exec?.agent, tabId)
+    const tab = await this.resolveTabId(exec?.agent, tabId, { clientId })
     if (wait === false) {
-      await this.request('annotation.start', { tabId: tab, requestId: null, hint: prompt }, { timeoutMs: 15_000 })
+      await this.request('annotation.start', { tabId: tab, mode: this.annotationMode, requestId: null, hint: prompt, agent: true, frame_id: frameId }, { timeoutMs: 15_000, clientId })
       void this.audit({ type: 'action', action: 'annotation.start', tab })
       return '已进入注释模式；请在 Firefox 页面上点选元素、选中文字或框选区域，然后发送。'
     }
@@ -947,7 +1171,7 @@ ${JSON.stringify(evidence)}
       const timer = setTimeout(() => {
         this.picks.delete(requestId)
         cleanupAbort()
-        this.request('annotation.cancel', { requestId, tabId: tab }).catch(() => {})
+        this.request('annotation.cancel', { requestId, tabId: tab, frame_id: frameId }).catch(() => {})
         reject(new BridgeError('ANNOTATION_TIMEOUT', '等待用户完成注释超时', '重新调用 browser_annotate，或让用户从扩展弹窗开始。'))
       }, limit)
       timer.unref?.()
@@ -955,7 +1179,7 @@ ${JSON.stringify(evidence)}
         clearTimeout(timer)
         this.picks.delete(requestId)
         cleanupAbort()
-        this.request('annotation.cancel', { requestId, tabId: tab }).catch(() => {})
+        this.request('annotation.cancel', { requestId, tabId: tab, frame_id: frameId }).catch(() => {})
         reject(new BridgeError('CANCELLED', '注释请求已取消'))
       }
       const cleanupAbort = () => exec?.signal?.removeEventListener?.('abort', onAbort)
@@ -970,7 +1194,7 @@ ${JSON.stringify(evidence)}
       this.picks.set(requestId, { resolve, reject, timer, cleanupAbort, tabId: tab })
     })
     try {
-      await this.request('annotation.start', { tabId: tab, requestId, hint: prompt }, { timeoutMs: 15_000 })
+      await this.request('annotation.start', { tabId: tab, mode: this.annotationMode, requestId, hint: prompt, agent: true, frame_id: frameId }, { timeoutMs: 15_000, clientId })
       void this.audit({ type: 'action', action: 'annotation.start', tab, requestId })
     } catch (error) {
       this.settlePick(requestId, error)
@@ -1005,6 +1229,7 @@ ${JSON.stringify(evidence)}
       ...bridge,
       mode: this.mode,
       modeLabel: MODE_LABELS[this.mode],
+      rules: this.rules,
       annotationMode: this.annotationMode,
       groupTitle: this.groupTitle,
       groupColor: this.groupColor,
@@ -1034,6 +1259,7 @@ ${JSON.stringify(evidence)}
       `mode: ${status.modeLabel} (${status.mode})`,
       `bridge: ${status.running ? `running · ws://${status.host}:${status.port}/ext/bridge` : 'not running'}${status.error ? ` · error: ${status.error}` : ''}`,
       `group: ${status.groupTitle}`,
+      `rules: ${status.rules?.length ? status.rules.map((rule) => `${rule.pattern}=${rule.mode}`).join(', ') : '(none)'}`,
       `token: ${status.tokenPath}`,
     ]
     if (!status.clients?.length) {
@@ -1042,7 +1268,9 @@ ${JSON.stringify(evidence)}
     } else {
       lines.push(`Firefox: 已连接 ${status.clients.length} 个客户端`)
       for (const client of status.clients) {
-        lines.push(`- ${client.label || client.id} · extension ${client.extensionVersion || '?'} · ${client.id}${client.id === status.activeClientId ? ' (active)' : ''}`)
+        const protocol = client.protocolVersion ? ` · protocol ${client.protocolVersion}` : ''
+        lines.push(`- ${client.label || client.id} · extension ${client.extensionVersion || '?'}${protocol} · ${client.id}${client.id === status.activeClientId ? ' (active)' : ''}`)
+        if (Number(client.protocolVersion) < 2) lines.push('  注意: 扩展协议低于 2，iframe/上传/下载/脚本等新工具不可用；请更新 Firefox 扩展。')
       }
     }
     return lines.join('\n')

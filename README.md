@@ -28,7 +28,7 @@ https://sxyz.dev/dl/dsh/dsh-use-firefox.tgz
 要固定版本时，用版本化地址（回滚、复现都靠它）：
 
 ```text
-https://sxyz.dev/dl/dsh/dsh-use-firefox-0.4.8.tgz
+https://sxyz.dev/dl/dsh/dsh-use-firefox-0.6.0.tgz
 ```
 
 GitHub Release 里有同样的资产（`releases/latest/download/dsh-use-firefox.tgz` 或按 tag 取版本化文件）。校验和：
@@ -106,8 +106,9 @@ https://sxyz.dev/dl/firefox/dsh-use-firefox/SHA256SUMS
 ## 功能
 
 - Agent 自己打开的标签页会放进 Firefox 原生标签组 **DSH**。组外的个人标签页不会被 Agent 操作；用户把标签页拖进 DSH 组，视为交给 Agent。
-- `browser_*` 工具：status、tabs、navigate、带 ref 的文本快照、click、type、press、scroll、wait、screenshot、annotate。
-- 快照包含可见文本、表单状态、弹窗、验证码提示、iframe 和滚动容器信息。
+- `browser_*` 工具：status、tabs、navigate、read、click、type、press、scroll、wait、screenshot、annotate、hover、dblclick、contextmenu、pointer、drag、upload、download、downloads、evaluate、observe、data、dialog、batch。
+- 快照包含多个 frame 的可见文本、可交互元素、可点击候选、表单状态、select 选项、ARIA 状态、标题/表格/列表、弹窗、验证码提示和滚动容器信息；长文本和大量元素支持 offset 分页。
+- 元素操作支持 ref，也支持 selector/role/name/label/placeholder/test_id/target_text 语义定位和自动等待；支持 iframe 内元素、坐标点击、hover、双击、右键、拖拽、修饰键和常见键盘默认动作。
 - 页面注释：元素、文字选择、区域框选；确认后进入 DSH 输入框，消息由用户自己发送。
 - 四种用户控制的模式：完全访问、自动检查、全部询问、只读取。Agent 不能改模式。
 - 本地审计：`~/.dsh/browser/audit.jsonl`；截图在 `~/.dsh/browser/screenshots/`，注释截图在 `~/.dsh/browser/annotations/`。
@@ -124,7 +125,7 @@ https://sxyz.dev/dl/firefox/dsh-use-firefox/SHA256SUMS
 - 没有语音输入按钮。
 - 确认后，页面会截取元素/区域的裁剪图，把「网页注释 N」reference chip 放进 DSH 输入框，并在输入框上方显示截图缩略图和评论预览。
 - 消息不会自动发送；发送时宿主才把页面、selector、评论、元素详情、选中文字和截图路径附加到模型上下文。
-- 每页最多 20 条注释。清空草稿后预览卡自动消失。
+- 每页最多 20 条注释；达到上限会立即报错，不会静默等待。清空输入框文字不会丢弃注释，需在注释卡上点删除；注释卡在发送前一直保留。
 
 输入框上方的注释卡在发送前可以修改评论或删除；发送后，历史消息里的注释卡变成只读的截图/评论/详情卡，点击可以查看当时的内容，但不能修改。新增、修改、删除会在 Firefox 与 DSH 之间同步。未发送注释按当前 DSH 对话独立编号 1..N；切换对话后另一对话从 1 开始。删除后自动重排，发送后网页标记清除，下一批从 1 重新编号。宿主重启时未发送的旧批次会归档，不混入新对话。模型需要看截图的视觉细节时，可以对上下文里的截图路径调用 `read_image`。
 
@@ -144,10 +145,12 @@ https://sxyz.dev/dl/firefox/dsh-use-firefox/SHA256SUMS
 ## 安全与边界
 
 - 桥只绑定 `127.0.0.1`，扩展必须在第一条 `hello` 帧里提交 64 位十六进制 token。
-- 扩展拥有 `<all_urls>` 权限，因为它需要读取和操作用户指定的任意页面，并允许在个人标签页上注释；Agent 工具本身只操作 DSH 组。
+- 扩展拥有 `<all_urls>` 权限，因为它需要读取和操作用户指定的任意页面，并允许在个人标签页上注释；Agent 默认只操作 DSH 组，`tabs.claim`、`download`、`data` 等显式工具才会触达组外/浏览器级数据。
 - **完全访问是默认模式，没有逐动作审批。** 页面内容可能包含提示注入；请保持 DSH 组可见；要终止浏览器操作时，直接在 DSH 输入框点发送/停止按钮停掉当前任务，或在银行、邮箱、支付等敏感站点切到 `auto` / `readonly`。
 - Firefox 内部页、扩展商店和受保护页面不能被脚本操作。
-- 上传、下载、网络面板和任意页面 JS 执行不在当前范围。
+- 上传、下载、浏览器历史/书签/Cookie 查询、页面 JS 执行、console/页面错误/网络观察和原生对话框桥接已经通过显式工具提供；`browser_evaluate` 属于敏感操作，auto/ask 模式会询问。
+- 受 Firefox 扩展 API 限制：真实 OS 级键盘/鼠标事件、CSS `:hover` 专用菜单、已经打开的原生浏览器级对话框，以及 WebDriver/CDP 的完整协议能力仍不能保证；需要这些能力时应使用 WebDriver BiDi/Playwright 类后端。页面级 alert/confirm/prompt 可由 `browser_dialog` 在触发前安装桥接后接管。
+- 新权限（downloads、history、bookmarks、cookies、webNavigation）可能在升级扩展时触发 Firefox 权限确认。
 - 浏览器截图工具返回本地路径；注释截图会作为图片附件直接发送给模型，并附带 `<browser_annotation>` 证据。
 
 ## 发布
@@ -157,8 +160,8 @@ https://sxyz.dev/dl/firefox/dsh-use-firefox/SHA256SUMS
 ```sh
 # 1. 改两处版本号
 # 2. 提交、打 tag、推送
-git commit -am "chore: release v0.4.8"
-git tag v0.4.8
+git commit -am "chore: release v0.6.0"
+git tag v0.6.0
 git push origin main --tags
 ```
 

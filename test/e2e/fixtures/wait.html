@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Wait Fixture</title>
+  </head>
+  <body>
+    <h1>Wait Fixture</h1>
+    <div id="root"></div>
+    <script>
+      window.__spawn = (kind, delay) => setTimeout(() => {
+        const root = document.getElementById('root')
+        if (kind === 'text') {
+          const paragraph = document.createElement('p')
+          paragraph.id = 'late-text'
+          paragraph.textContent = 'Delayed greeting'
+          root.append(paragraph)
+        } else if (kind === 'selector') {
+          const button = document.createElement('button')
+          button.id = 'late-button'
+          button.textContent = 'Late button'
+          root.append(button)
+        }
+      }, delay)
+    </script>
+  </body>
+</html>

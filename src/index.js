@@ -18,6 +18,10 @@ export const Config = z.object({
   requestTimeoutMs: z.number().default(60000),
   annotationTimeoutMs: z.number().default(120000),
   audit: z.boolean().default(true),
+  rules: z.array(z.object({
+    pattern: z.string(),
+    mode: z.string(),
+  })).default([]),
 })
 
 export async function apply(ctx, config) {

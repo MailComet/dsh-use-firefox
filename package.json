@@ -1,6 +1,6 @@
 {
   "name": "dsh-use-firefox",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Use your real Firefox from DeepSeek Harness Desktop through a signed MV3 extension and a token-authenticated local bridge.",
   "type": "module",
   "main": "lib/index.js",
@@ -21,6 +21,8 @@
     "build": "node scripts/build.mjs",
     "prepack": "node scripts/build.mjs",
     "test": "node --test test/*.test.js",
+    "test:e2e": "node test/e2e/content.e2e.mjs && node test/e2e/features.e2e.mjs",
+    "test:firefox": "node test/firefox/e2e.mjs",
     "updates": "node scripts/updates.mjs",
     "lint:ext": "web-ext lint --self-hosted --source-dir extension"
   },

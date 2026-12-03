@@ -394,3 +394,21 @@ test('personal-tab annotation gives tab id and warns against reopening', async (
   assert.match(text, /不要为了核对注释重新打开页面/)
   assert.match(text, /只读模式/)
 })
+
+test('agent-initiated pick resolves with image path and frame metadata', async (t) => {
+  const { runtime } = await makeRuntime(t)
+  let resolved = null
+  runtime.picks.set('pick-test', {
+    resolve: (value) => { resolved = value },
+    reject: (error) => { throw error },
+    timer: setTimeout(() => {}, 1000),
+    cleanupAbort: () => {},
+    tabId: 1,
+  })
+  const created = await runtime._createAnnotation({ id: 'client' }, payload({ requestId: 'pick-test', tabId: 1, frameId: 3 }))
+  assert.equal(created.queued, false)
+  assert.match(resolved, /截图:/)
+  assert.equal(runtime.annotationItem(created.id).frameId, 3)
+  const pending = await runtime.handleExtensionRequest({ id: 'client' }, 'annotation.pending', { tabId: 1 })
+  assert.equal(Array.isArray(pending.items), true)
+})

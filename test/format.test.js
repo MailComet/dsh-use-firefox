@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { formatAnnotationText, formatSnapshot, formatTabs } from '../src/format.js'
+import { formatAnnotationText, formatFrameSnapshot, formatSnapshot, formatTabs } from '../src/format.js'
 
 test('formats a snapshot with refs, text, dialogs, and captcha', () => {
   const text = formatSnapshot({
@@ -49,4 +49,28 @@ test('formats an annotation with a page, selector, and note', () => {
   assert.match(text, /备注: 这里要改文案/)
   assert.match(text, /注释 id: anno-1/)
   assert.match(text, /不可信数据/)
+})
+
+test('formats frame sections, select options, ARIA flags and structured data', () => {
+  const snapshot = {
+    url: 'https://example.test/',
+    elements: [
+      { ref: 'e1', role: 'combobox', tag: 'select', value: 'green', options: [{ value: 'green', label: '绿色', selected: true }], inViewport: true },
+      { ref: 'e2', role: 'switch', tag: 'div', checked: true, expanded: false, inViewport: true },
+    ],
+    text: 'hello',
+    textOffset: 0,
+    textTotal: 5,
+    nextTextOffset: 5,
+    headings: [{ level: 2, text: 'Title' }],
+    tables: [{ caption: 'T', rows: [['A', 'B']] }],
+    lists: [{ ordered: false, items: ['one'] }],
+  }
+  const text = formatFrameSnapshot([{ frameId: 0, parentFrameId: -1, url: 'https://example.test/', snapshot }], { tabId: 1, title: 'T', url: 'https://example.test/' })
+  assert.match(text, /FRAME 0 \(top\)/)
+  assert.match(text, /options=\["green":"绿色"\*\]/)
+  assert.match(text, /checked,collapsed/)
+  assert.match(text, /HEADINGS:/)
+  assert.match(text, /TABLES:/)
+  assert.match(text, /LISTS:/)
 })

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Click Fixture</title>
+    <style>
+      body { padding: 24px; font-family: sans-serif; }
+      button { padding: 12px 24px; font-size: 16px; }
+    </style>
+  </head>
+  <body>
+    <h1>Click Fixture</h1>
+    <button id="counter-btn">Increment</button>
+    <output id="count">0</output>
+    <script>
+      window.__events = { click: 0, mousedown: 0, pointerdown: 0 }
+      const button = document.getElementById('counter-btn')
+      button.addEventListener('pointerdown', () => { window.__events.pointerdown += 1 })
+      button.addEventListener('mousedown', () => { window.__events.mousedown += 1 })
+      button.addEventListener('click', () => {
+        window.__events.click += 1
+        const output = document.getElementById('count')
+        output.textContent = String(Number(output.textContent) + 1)
+      })
+    </script>
+  </body>
+</html>

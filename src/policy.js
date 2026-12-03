@@ -10,10 +10,19 @@ export const MODE_LABELS = {
 const MUTATING_ACTIONS = new Set([
   'tabs.open',
   'tabs.close',
+  'tabs.claim',
+  'tabs.release',
   'navigate',
   'click',
+  'dblclick',
+  'contextmenu',
   'type',
   'press',
+  'pointer',
+  'drag',
+  'upload',
+  'download',
+  'evaluate',
 ])
 
 const SENSITIVE_NAME = /(send|submit|confirm|pay|payment|purchase|buy|order|checkout|delete|remove|destroy|publish|post|transfer|withdraw|authorize|login|sign\s*in|register|unsubscribe|发送|提交|确认|支付|付款|购买|下单|结算|删除|移除|销毁|发布|发帖|转账|提现|授权|绑定|登录|注册|注销|退订)/i
@@ -56,7 +65,13 @@ export function sensitivityOf(action, descriptor = {}, text = '') {
     return { sensitive: false, reason: '' }
   }
 
-  if (action === 'tabs.close') return { sensitive: false, reason: '' }
+  if (action === 'upload') return { sensitive: true, reason: 'file upload' }
+  if (action === 'download') return { sensitive: true, reason: 'file download' }
+  if (action === 'evaluate') return { sensitive: true, reason: 'page JavaScript' }
+  if (action === 'drag') return { sensitive: true, reason: 'drag interaction' }
+  if (action === 'pointer') return { sensitive: true, reason: 'pointer press/release' }
+  if (action === 'tabs.close') return { sensitive: true, reason: 'closes a tab' }
+  if (action === 'tabs.claim' || action === 'tabs.release') return { sensitive: true, reason: 'changes tab group membership' }
   if (action === 'navigate' || action === 'tabs.open') return { sensitive: false, reason: '' }
   return { sensitive: false, reason: '' }
 }
