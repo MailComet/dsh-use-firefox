@@ -811,7 +811,7 @@ export function registerTools(ctx, runtime) {
       const items = Array.isArray(result?.items) ? result.items : []
       if (items.length === 0) return '没有数据。'
       return items.map((item) => {
-        if (result.source === 'cookies') return `${item.name}=${item.value} · ${item.domain}${item.httpOnly ? ' HttpOnly' : ''}`
+        if (result.source === 'cookies') return `${item.name} · ${item.domain}${item.httpOnly ? ' HttpOnly' : ''}`
         if (result.source === 'downloads') return `${item.id} · ${item.state} · ${item.filename || item.url}`
         return `${item.title || item.name || '(untitled)'} — ${item.url || item.id || ''}`
       }).join('\n')

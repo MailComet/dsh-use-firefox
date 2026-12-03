@@ -158,3 +158,19 @@ test('evaluate and observe forward frame and script fields', async (t) => {
   const observed = await runtime.observe({ id: 'a1' }, { tabId: 1, action: 'read', frameId: 7 })
   assert.deepEqual(observed.value.events, [])
 })
+
+test('browser_data cookies never expose cookie values to the model', async (t) => {
+  const runtime = await makeRuntime(t)
+  runtime.bridge = {
+    async close() {},
+    async request(op) {
+      if (op === 'data') {
+        return { source: 'cookies', items: [{ name: 'sid', value: 'secret-value', domain: 'example.test', httpOnly: true }] }
+      }
+      throw new Error(`unexpected ${op}`)
+    },
+  }
+  const result = await runtime.data({ source: 'cookies', url: 'https://example.test/' })
+  assert.equal(result.items[0].name, 'sid')
+  assert.equal(result.items[0].value, '[redacted]')
+})
