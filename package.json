@@ -35,7 +35,7 @@
   ],
   "license": "MIT",
   "engines": {
-    "dsh": ">=0.2.2-rc.1 <0.3.0-0",
+    "dsh": "0.2.3-alpha.3",
     "node": ">=24"
   },
   "dsh": {
@@ -55,11 +55,11 @@
     "ws": "^8.21.0"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.1.0",
-    "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
-    "@deepseek-ai/schemastery": "~3.19.0",
-    "@deepseek-ai/dsh-host-webserver": "0.2.2-rc.5"
+    "@deepseek-ai/cordis": "~4.2.0-alpha.2",
+    "@deepseek-ai/dsh-llm": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-tools": "0.2.3-alpha.3",
+    "@deepseek-ai/schemastery": "~3.20.0-alpha.2",
+    "@deepseek-ai/dsh-host-webserver": "0.2.3-alpha.3"
   },
   "author": "MailComet",
   "repository": {

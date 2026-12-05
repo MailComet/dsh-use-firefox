@@ -13,7 +13,11 @@
 
 ## 安装
 
-前置条件：DSH 桌面端 `0.2.2-rc.5`（官方当前最新版；本插件按该版本构建，日常在该版本使用。DSH 仍在 developer preview，升级到更高版本前先看 release notes）。Firefox 只在 `160.0.1` 上验证过；其他版本未验证。
+支持版本：
+
+- DSH：`0.2.3-alpha.3`（当前使用版本；其他版本未验证）
+- Node.js：`24+`
+- Firefox：`160.0.1` 上验证过；其他版本未验证
 
 ### 1. 宿主插件（DSH 侧）
 
@@ -31,7 +35,7 @@ https://sxyz.dev/dl/dsh/dsh-use-firefox.tgz
 https://sxyz.dev/dl/dsh/dsh-use-firefox-0.6.1.tgz
 ```
 
-GitHub Release 里有同样的资产（`releases/latest/download/dsh-use-firefox.tgz` 或按 tag 取版本化文件）。校验和：
+校验和：
 
 ```text
 https://sxyz.dev/dl/dsh/SHA256SUMS
@@ -39,7 +43,7 @@ https://sxyz.dev/dl/dsh/SHA256SUMS
 
 旧的 `https://sxyz.dev/dl/dsh-use-firefox.tgz` 保留为兼容别名，指向同一个文件；新安装请用上面的新地址。
 
-通过 tarball 安装的插件没有“更新”按钮，升级时**用同一条稳定链接再添加一次**即可（`pnpm add` 会重新下载并替换，实测同一 URL 内容更新后能升到新版本）；只跑 `pnpm install` 可能受 lockfile 完整性约束，不要用那种方式升级。
+升级时用同一条稳定链接再添加一次即可。
 
 桥默认监听 `127.0.0.1:39271`。首次运行会生成 token：
 
@@ -155,36 +159,7 @@ https://sxyz.dev/dl/firefox/dsh-use-firefox/SHA256SUMS
 
 ## 发布
 
-版本号在 `package.json` 和 `extension/manifest.json` 两处，必须一致。之后打 tag 推送，`.github/workflows/release.yml` 会完成剩下的全部步骤：
-
-```sh
-# 1. 改两处版本号
-# 2. 提交、打 tag、推送
-git commit -am "chore: release v0.6.1"
-git tag v0.6.1
-git push origin main --tags
-```
-
-工作流依次做这些事：
-
-1. 校验两处版本号、tag，以及 manifest 的 `update_url` 与 `UPDATE_BASE_URL` 一致（不一致直接失败，避免把错版本签出去）；
-2. `web-ext lint --self-hosted` —— 只有自发行（unlisted）渠道才允许 manifest 带 `update_url`；
-3. 打包 `dsh_use_firefox-<版本>.zip` 和 npm tarball，同时保留版本化文件名和稳定名；
-4. 用 AMO 凭据签名（`--channel=unlisted`）；
-5. 建/更新 GitHub Release，上传签名 `.xpi`、稳定名 `dsh_use_firefox.xpi`、tarball 和 zip；
-6. 重新生成 `updates.json`，连同签名 xpi、未签名 zip 和校验和 rsync 到 Firefox 扩展发布目录；
-7. 如果配置了 DSH 宿主插件发布目录，再上传 tarball 和校验和；
-8. 用 curl 验证公开地址返回 200。
-
-### 一次性配置
-
-- **AMO 凭据**：在 <https://addons.mozilla.org/en-US/developers/addon/api/key/> 生成 JWT issuer / secret（开发者账号需已开启两步验证），然后加到仓库 **Settings → Secrets and variables → Actions**：`AMO_JWT_ISSUER`、`AMO_JWT_SECRET`。
-- **部署通道**：仓库 **Settings → Secrets and variables → Actions** 加 `DEPLOY_HOST`（服务器地址）、`DEPLOY_USER`（部署用户）、`DEPLOY_SSH_KEY`（部署私钥）、`DEPLOY_PATH`（Firefox 扩展发布目录，必填，对应 `https://sxyz.dev/dl/firefox/dsh-use-firefox/`）。不配 `DEPLOY_HOST` 时工作流会在部署步骤给出警告并跳过，不会失败。
-- **DSH 宿主插件目录**：可选加 `DEPLOY_DSH_PATH`（对应 `https://sxyz.dev/dl/dsh/`）。不配时跳过 tarball 上传，GitHub Release 里仍然有。
-- **不走 CI 时**：`scripts/publish-remote.sh [xpi路径]` 用本机 ssh 别名上传 xpi、zip、updates.json 和 SHA256SUMS；需要先设 `DSH_UPDATE_HOST` / `DSH_UPDATE_PATH`（Firefox 扩展发布目录）。
-- 同一个版本号在 AMO 只能提交一次；重复提交会报 `version already exists`，此时把版本号加一再发。
-
-只想验证构建、不想签名和发布时，在 Actions 里手动触发 `Release` 并勾上 `dry_run`。
+版本号在 `package.json` 和 `extension/manifest.json` 两处必须一致。打 tag 推送后，`.github/workflows/release.yml` 会完成版本校验、打包、签名、`updates.json` 生成和上传；维护者配置见仓库 Actions。
 
 ## 开发
 
