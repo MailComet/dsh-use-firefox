@@ -1,6 +1,6 @@
 {
   "name": "dsh-use-firefox",
-  "version": "0.6.1",
+  "version": "0.6.3",
   "description": "Use your real Firefox from DeepSeek Harness Desktop through a signed MV3 extension and a token-authenticated local bridge.",
   "type": "module",
   "main": "lib/index.js",
@@ -35,7 +35,7 @@
   ],
   "license": "MIT",
   "engines": {
-    "dsh": "0.2.3-alpha.3",
+    "dsh": "^0.3.0-rc.1",
     "node": ">=24"
   },
   "dsh": {
@@ -55,11 +55,11 @@
     "ws": "^8.21.0"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.2.0-alpha.2",
-    "@deepseek-ai/dsh-llm": "0.2.3-alpha.3",
-    "@deepseek-ai/dsh-tools": "0.2.3-alpha.3",
-    "@deepseek-ai/schemastery": "~3.20.0-alpha.2",
-    "@deepseek-ai/dsh-host-webserver": "0.2.3-alpha.3"
+    "@deepseek-ai/cordis": "~4.2.0-alpha.3",
+    "@deepseek-ai/dsh-host-webserver": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-llm": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-tools": "^0.3.0-rc.1",
+    "@deepseek-ai/schemastery": "~3.20.0-alpha.3"
   },
   "author": "MailComet",
   "repository": {

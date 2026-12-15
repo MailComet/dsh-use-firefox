@@ -15,7 +15,8 @@
 
 支持版本：
 
-- DSH：`0.2.3-alpha.3`（当前使用版本；其他版本未验证）
+- DSH：`^0.3.0-rc.1`（在 `0.3.0-rc.1` 上验证）。按官方 `dsh-version` 规则以运行版本作下界、原样带
+  预发布后缀；DSH 的 0.x 里次版本号就是破坏性边界，`^0.3.0-rc.1` 覆盖 `0.3.x`，到 `0.4` 需重新声明
 - Node.js：`24+`
 - Firefox：`160.0.1` 上验证过；其他版本未验证
 
@@ -32,7 +33,7 @@ https://sxyz.dev/dl/dsh/dsh-use-firefox.tgz
 要固定版本时，用版本化地址（回滚、复现都靠它）：
 
 ```text
-https://sxyz.dev/dl/dsh/dsh-use-firefox-0.6.1.tgz
+https://sxyz.dev/dl/dsh/dsh-use-firefox-0.6.3.tgz
 ```
 
 校验和：
